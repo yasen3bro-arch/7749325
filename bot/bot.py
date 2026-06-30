@@ -19,6 +19,7 @@ from highrise import BaseBot, User  # type: ignore
 
 import config
 import permissions
+import silence_keeper
 from queue_manager import MusicQueue
 import youtube
 import streamer
@@ -39,6 +40,9 @@ class MusicBot(BaseBot):
 
     async def on_start(self, session_metadata) -> None:  # type: ignore
         logger.info("Bot connected to room %s", config.ROOM_ID)
+        # Keep the Icecast mount alive with silent audio
+        if self._radio_source_url:
+            await silence_keeper.start(self._radio_source_url)
         domain = os.environ.get("REPLIT_DEV_DOMAIN", "")
         stream_url = f"https://{domain}/api/radio" if domain else "—"
         await self.highrise.chat(

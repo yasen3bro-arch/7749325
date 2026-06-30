@@ -11,6 +11,8 @@ import logging
 import os
 from typing import Optional
 
+import silence_keeper
+
 logger = logging.getLogger(__name__)
 
 _ydl_process: Optional[asyncio.subprocess.Process] = None
@@ -56,6 +58,10 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
     ffmpeg_proc = None
 
     try:
+        # Stop silence keeper so our ffmpeg can claim the Icecast mount
+        silence_keeper.pause()
+        await asyncio.sleep(0.8)   # give its ffmpeg time to exit cleanly
+
         # Start yt-dlp — write side of the pipe
         ydl_proc = await asyncio.create_subprocess_exec(
             *ydl_cmd,
@@ -133,6 +139,9 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
 
         _ydl_process = None
         _ffmpeg_process = None
+
+        # Restart silence so the mount stays alive for listeners
+        await silence_keeper.resume(source_url)
 
 
 async def skip() -> None:
