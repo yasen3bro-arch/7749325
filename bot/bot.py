@@ -1,30 +1,29 @@
 """
 Highrise Music Bot
 ==================
-Commands — متاح للمشرفين وأصحاب الغرفة فقط:
-  /اسم الأغنية   →  ابحث وأضف الأغنية إلى قائمة الانتظار
-  تخطى           →  تخطَّ الأغنية الحالية
-  قائمة          →  اعرض قائمة الانتظار
-  /radio <url>   →  اضبط رابط الراديو (designer فقط)
+الأوامر:
+  /اسم الأغنية   →  ابحث وأضف إلى قائمة الانتظار    (DJs + المالك)
+  تخطى           →  تخطَّ الأغنية الحالية             (DJs + المالك)
+  قائمة          →  اعرض قائمة الانتظار              (DJs + المالك)
+  اضف @مستخدم   →  أضف مستخدم كـ DJ                  (المالك فقط)
+  ازل @مستخدم   →  احذف مستخدم من قائمة DJs          (المالك فقط)
+  djs            →  اعرض قائمة DJs الحالية            (المالك فقط)
 """
 
 import asyncio
 import logging
 import os
 from typing import Optional
-from urllib.parse import urlparse
 
 from highrise import BaseBot, User  # type: ignore
-from highrise.models import RoomPermissions  # type: ignore
 
 import config
-from queue_manager import MusicQueue, Song
+import permissions
+from queue_manager import MusicQueue
 import youtube
 import streamer
 
 logger = logging.getLogger(__name__)
-
-_ALLOWED_SCHEMES = {"icecast", "shout", "http", "https"}
 
 
 class MusicBot(BaseBot):
@@ -33,10 +32,9 @@ class MusicBot(BaseBot):
         self.queue = MusicQueue()
         self._player_task: Optional[asyncio.Task] = None  # type: ignore
         self._radio_source_url: str = config.RADIO_SOURCE_URL
-        self._radio_stream_url: str = config.RADIO_STREAM_URL
 
     # ------------------------------------------------------------------
-    # Highrise lifecycle
+    # Lifecycle
     # ------------------------------------------------------------------
 
     async def on_start(self, session_metadata) -> None:  # type: ignore
@@ -44,7 +42,7 @@ class MusicBot(BaseBot):
         domain = os.environ.get("REPLIT_DEV_DOMAIN", "")
         stream_url = f"https://{domain}/api/radio" if domain else "—"
         await self.highrise.chat(
-            f"🎵 بوت الموسيقى جاهز! (للمشرفين فقط)\n"
+            f"🎵 بوت الموسيقى جاهز!\n"
             f"📡 رابط الراديو: {stream_url}\n"
             f"• /اسم الأغنية — أضف أغنية\n"
             f"• تخطى — تخطَّ الحالية\n"
@@ -53,43 +51,85 @@ class MusicBot(BaseBot):
 
     async def on_chat(self, user: User, message: str) -> None:
         msg = message.strip()
-
-        # Only these keywords need handling
-        if msg not in ("تخطى", "قائمة") and not msg.startswith("/"):
+        if not msg:
             return
 
-        # Check permission for every command
-        if not await self._has_permission(user):
-            return  # silently ignore unauthorised users
+        # Split into tokens for exact command matching
+        parts = msg.split()
+        cmd = parts[0]   # first word, e.g. "اضف" / "ازل" / "djs" / "تخطى" / "قائمة"
 
-        if msg == "تخطى":
+        # ── أوامر المالك فقط ───────────────────────────────────────────
+        if cmd in ("اضف", "ازل", "djs"):
+            if not permissions.is_owner(user.username):
+                return  # تجاهل صامت
+            if cmd == "اضف":
+                await self._handle_add_dj(parts)
+            elif cmd == "ازل":
+                await self._handle_remove_dj(parts)
+            else:
+                await self._handle_list_djs()
+            return
+
+        # ── أوامر DJs والمالك ──────────────────────────────────────────
+        if not permissions.is_allowed(user.username):
+            return  # تجاهل صامت
+
+        if cmd == "تخطى":
             await self._handle_skip()
-        elif msg == "قائمة":
+        elif cmd == "قائمة":
             await self._handle_queue_list()
-        elif msg.startswith("/radio "):
-            await self._handle_set_radio(user, msg)
         elif msg.startswith("/"):
             query = msg[1:].strip()
             if query:
                 await self._handle_play(user, query)
 
     # ------------------------------------------------------------------
-    # Permission check
+    # أوامر المالك
     # ------------------------------------------------------------------
 
-    async def _has_permission(self, user: User) -> bool:
-        """Return True if user is a moderator or designer (room owner counts as designer)."""
-        try:
-            perms = await self.highrise.get_room_privilege(user.id)
-            if isinstance(perms, RoomPermissions):
-                return bool(perms.moderator or perms.designer)
-            return False
-        except Exception as exc:
-            logger.warning("Permission check failed for %s: %s", user.username, exc)
-            return False
+    async def _handle_add_dj(self, parts: list[str]) -> None:
+        """اضف @مستخدم  أو  اضف مستخدم"""
+        if len(parts) < 2 or not parts[1].strip():
+            await self.highrise.chat("⚠️ الاستخدام: اضف @مستخدم")
+            return
+        username = parts[1].lstrip("@").strip()
+        if not username:
+            await self.highrise.chat("⚠️ الاستخدام: اضف @مستخدم")
+            return
+        if permissions.add_dj(username):
+            await self.highrise.chat(f"✅ تمت إضافة @{username} كـ DJ 🎧")
+            logger.info("DJ added: %s", username)
+        else:
+            await self.highrise.chat(
+                f"⚠️ @{username} موجود مسبقاً في القائمة أو لا يمكن إضافته."
+            )
+
+    async def _handle_remove_dj(self, parts: list[str]) -> None:
+        """ازل @مستخدم  أو  ازل مستخدم"""
+        if len(parts) < 2 or not parts[1].strip():
+            await self.highrise.chat("⚠️ الاستخدام: ازل @مستخدم")
+            return
+        username = parts[1].lstrip("@").strip()
+        if not username:
+            await self.highrise.chat("⚠️ الاستخدام: ازل @مستخدم")
+            return
+        if permissions.remove_dj(username):
+            await self.highrise.chat(f"🗑️ تمت إزالة @{username} من قائمة DJs.")
+            logger.info("DJ removed: %s", username)
+        else:
+            await self.highrise.chat(f"⚠️ @{username} غير موجود في قائمة DJs.")
+
+    async def _handle_list_djs(self) -> None:
+        djs = permissions.list_djs()
+        owner = permissions.OWNER_USERNAME
+        if djs:
+            names = "\n".join(f"• {d}" for d in djs)
+            await self.highrise.chat(f"🎧 DJs المضافون:\n{names}\n\n👑 المالك: {owner}")
+        else:
+            await self.highrise.chat(f"📭 لا يوجد DJs مضافون.\n👑 المالك: {owner}")
 
     # ------------------------------------------------------------------
-    # Command handlers
+    # أوامر الموسيقى
     # ------------------------------------------------------------------
 
     async def _handle_play(self, user: User, query: str) -> None:
@@ -98,7 +138,6 @@ class MusicBot(BaseBot):
             return
 
         await self.highrise.chat(config.MSG_SEARCHING.format(query=query))
-
         song = await youtube.search_and_get(query, user.username)
         if song is None:
             await self.highrise.chat(config.MSG_NOT_FOUND.format(query=query))
@@ -133,34 +172,6 @@ class MusicBot(BaseBot):
                 config.MSG_QUEUE_LIST.format(items="\n".join(lines))
             )
 
-    async def _handle_set_radio(self, user: User, msg: str) -> None:
-        """Set the radio source URL — designers only."""
-        # Require designer (higher than moderator)
-        try:
-            perms = await self.highrise.get_room_privilege(user.id)
-            if not (isinstance(perms, RoomPermissions) and perms.designer):
-                await self.highrise.chat("⛔ هذا الأمر للـ Designer فقط.")
-                return
-        except Exception:
-            await self.highrise.chat("⛔ تعذّر التحقق من الصلاحيات.")
-            return
-
-        parts = msg.split(" ", 1)
-        if len(parts) < 2 or not parts[1].strip():
-            await self.highrise.chat("⚠️ الاستخدام: /radio <رابط>")
-            return
-
-        url = parts[1].strip()
-        if not self._is_safe_url(url):
-            await self.highrise.chat(
-                "❌ رابط غير مقبول. يُسمح بـ icecast:// أو http(s):// فقط."
-            )
-            return
-
-        self._radio_source_url = url
-        logger.info("Radio source URL set by %s: %s", user.username, url)
-        await self.highrise.chat(config.MSG_RADIO_SET.format(url=url))
-
     # ------------------------------------------------------------------
     # Player loop
     # ------------------------------------------------------------------
@@ -180,7 +191,7 @@ class MusicBot(BaseBot):
             logger.info("Now playing: %s", song.title)
 
             try:
-                # Pass the YouTube page URL — streamer handles extraction + piping
+                # webpage_url is the YouTube page URL — streamer handles extraction
                 await streamer.stream_song(song.webpage_url, self._radio_source_url)
             except Exception as exc:
                 logger.error("Error streaming %s: %s", song.title, exc)
@@ -192,15 +203,3 @@ class MusicBot(BaseBot):
             await asyncio.sleep(0.5)
 
         logger.info("Player loop finished — queue empty")
-
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _is_safe_url(url: str) -> bool:
-        try:
-            parsed = urlparse(url)
-            return parsed.scheme in _ALLOWED_SCHEMES and bool(parsed.netloc)
-        except Exception:
-            return False

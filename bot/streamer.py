@@ -1,10 +1,14 @@
 """
-Audio streamer — pipes yt-dlp output directly into ffmpeg → Icecast.
-No temporary URL extraction: avoids YouTube URL expiry problems.
+Audio streamer — yt-dlp piped directly into ffmpeg → Icecast.
+
+Uses OS-level pipes (os.pipe()) so yt-dlp stdout flows straight into
+ffmpeg stdin without going through Python buffers.  This avoids the
+asyncio.StreamReader-as-stdin bug and keeps memory usage minimal.
 """
 
 import asyncio
 import logging
+import os
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -16,26 +20,29 @@ _skip_event = asyncio.Event()
 
 async def stream_song(webpage_url: str, source_url: str) -> None:
     """
-    Download audio from `webpage_url` (YouTube page URL) via yt-dlp and
-    pipe it directly into ffmpeg which streams to `source_url` (Icecast).
-    Blocks until the song ends or skip() is called.
+    Download audio from *webpage_url* via yt-dlp and pipe it into ffmpeg
+    which streams to *source_url* (Icecast).  Blocks until the song ends
+    or skip() is called.
     """
     global _ydl_process, _ffmpeg_process
 
     _skip_event.clear()
+
+    # Create an OS-level pipe: yt-dlp writes to w_fd, ffmpeg reads from r_fd
+    r_fd, w_fd = os.pipe()
 
     ydl_cmd = [
         "yt-dlp",
         "--no-playlist",
         "--quiet",
         "-f", "bestaudio",
-        "-o", "-",          # write audio bytes to stdout
+        "-o", "-",
         webpage_url,
     ]
 
     ffmpeg_cmd = [
         "ffmpeg",
-        "-i", "pipe:0",     # read from stdin (yt-dlp pipe)
+        "-i", "pipe:0",
         "-vn",
         "-acodec", "libmp3lame",
         "-ab", "128k",
@@ -45,27 +52,34 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
         "-y",
     ]
 
+    ydl_proc = None
+    ffmpeg_proc = None
+
     try:
+        # Start yt-dlp — write side of the pipe
         ydl_proc = await asyncio.create_subprocess_exec(
             *ydl_cmd,
-            stdout=asyncio.subprocess.PIPE,
+            stdout=w_fd,
             stderr=asyncio.subprocess.DEVNULL,
         )
+        os.close(w_fd)   # parent no longer needs the write end
+        w_fd = -1
+
         _ydl_process = ydl_proc
 
+        # Start ffmpeg — read side of the pipe
         ffmpeg_proc = await asyncio.create_subprocess_exec(
             *ffmpeg_cmd,
-            stdin=ydl_proc.stdout,
+            stdin=r_fd,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
+        os.close(r_fd)   # parent no longer needs the read end
+        r_fd = -1
+
         _ffmpeg_process = ffmpeg_proc
 
-        # Close ydl stdout in this process so ffmpeg gets EOF when ydl exits
-        if ydl_proc.stdout:
-            ydl_proc.stdout._transport.close()  # type: ignore
-
-        # Wait for ffmpeg to finish OR skip signal
+        # Wait for ffmpeg to finish OR a skip signal
         done, pending = await asyncio.wait(
             [
                 asyncio.ensure_future(ffmpeg_proc.wait()),
@@ -76,29 +90,47 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
 
         for task in pending:
             task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
-        # Terminate both processes on skip or error
-        for proc in (ffmpeg_proc, ydl_proc):
-            if proc.returncode is None:
-                proc.terminate()
+    except Exception as exc:
+        logger.error("Streamer error: %s", exc)
+
+    finally:
+        # Always close any still-open pipe ends
+        for fd in (r_fd, w_fd):
+            if fd != -1:
                 try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+        # Terminate both child processes
+        for proc in (ffmpeg_proc, ydl_proc):
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
                     await asyncio.wait_for(proc.wait(), timeout=3)
                 except asyncio.TimeoutError:
                     proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
 
-        # Log any ffmpeg errors for debugging
-        if ffmpeg_proc.stderr:
-            err = await ffmpeg_proc.stderr.read()
-            if err:
-                last = err.decode(errors="replace").strip().splitlines()
-                for line in last[-5:]:
-                    logger.debug("ffmpeg: %s", line)
+        # Drain ffmpeg stderr for debug info
+        if ffmpeg_proc is not None and ffmpeg_proc.stderr:
+            try:
+                err_bytes = await asyncio.wait_for(
+                    ffmpeg_proc.stderr.read(), timeout=1
+                )
+                if err_bytes:
+                    for line in err_bytes.decode(errors="replace").strip().splitlines()[-5:]:
+                        logger.debug("ffmpeg: %s", line)
+            except Exception:
+                pass
 
-    except FileNotFoundError as exc:
-        logger.error("Required tool not found: %s", exc)
-    except Exception as exc:
-        logger.error("Streamer error: %s", exc)
-    finally:
         _ydl_process = None
         _ffmpeg_process = None
 
@@ -107,8 +139,11 @@ async def skip() -> None:
     """Signal the current stream to stop immediately."""
     _skip_event.set()
     for proc in (_ffmpeg_process, _ydl_process):
-        if proc and proc.returncode is None:
-            proc.terminate()
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
 
 
 def is_streaming() -> bool:
