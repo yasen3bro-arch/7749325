@@ -1,6 +1,6 @@
 """
-Audio streamer — pipes audio from a URL into an Icecast/Shoutcast radio station
-using ffmpeg.  The bot will call stream_song() in a background task.
+Audio streamer — pipes yt-dlp output directly into ffmpeg → Icecast.
+No temporary URL extraction: avoids YouTube URL expiry problems.
 """
 
 import asyncio
@@ -9,50 +9,66 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-_current_process: Optional[asyncio.subprocess.Process] = None
+_ydl_process: Optional[asyncio.subprocess.Process] = None
+_ffmpeg_process: Optional[asyncio.subprocess.Process] = None
 _skip_event = asyncio.Event()
 
 
-async def stream_song(audio_url: str, source_url: str) -> None:
+async def stream_song(webpage_url: str, source_url: str) -> None:
     """
-    Stream audio from `audio_url` to `source_url` (Icecast source URL).
+    Download audio from `webpage_url` (YouTube page URL) via yt-dlp and
+    pipe it directly into ffmpeg which streams to `source_url` (Icecast).
     Blocks until the song ends or skip() is called.
-
-    source_url format examples:
-      icecast://source:password@host:port/mount
-      shout://source:password@host:port/mount
     """
-    global _current_process
+    global _ydl_process, _ffmpeg_process
 
     _skip_event.clear()
 
-    cmd = [
+    ydl_cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "--quiet",
+        "-f", "bestaudio",
+        "-o", "-",          # write audio bytes to stdout
+        webpage_url,
+    ]
+
+    ffmpeg_cmd = [
         "ffmpeg",
-        "-reconnect", "1",
-        "-reconnect_streamed", "1",
-        "-reconnect_delay_max", "5",
-        "-i", audio_url,
-        "-vn",                     # no video
-        "-acodec", "libmp3lame",   # MP3 codec
-        "-ab", "128k",             # 128 kbps
-        "-ar", "44100",            # sample rate
-        "-f", "mp3",               # output format
+        "-i", "pipe:0",     # read from stdin (yt-dlp pipe)
+        "-vn",
+        "-acodec", "libmp3lame",
+        "-ab", "128k",
+        "-ar", "44100",
+        "-f", "mp3",
         source_url,
         "-y",
     ]
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
+        ydl_proc = await asyncio.create_subprocess_exec(
+            *ydl_cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        _ydl_process = ydl_proc
+
+        ffmpeg_proc = await asyncio.create_subprocess_exec(
+            *ffmpeg_cmd,
+            stdin=ydl_proc.stdout,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
-        _current_process = proc
+        _ffmpeg_process = ffmpeg_proc
 
-        # Wait for either the process to finish or a skip signal
+        # Close ydl stdout in this process so ffmpeg gets EOF when ydl exits
+        if ydl_proc.stdout:
+            ydl_proc.stdout._transport.close()  # type: ignore
+
+        # Wait for ffmpeg to finish OR skip signal
         done, pending = await asyncio.wait(
             [
-                asyncio.ensure_future(proc.wait()),
+                asyncio.ensure_future(ffmpeg_proc.wait()),
                 asyncio.ensure_future(_skip_event.wait()),
             ],
             return_when=asyncio.FIRST_COMPLETED,
@@ -61,27 +77,39 @@ async def stream_song(audio_url: str, source_url: str) -> None:
         for task in pending:
             task.cancel()
 
-        if proc.returncode is None:
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=3)
-            except asyncio.TimeoutError:
-                proc.kill()
+        # Terminate both processes on skip or error
+        for proc in (ffmpeg_proc, ydl_proc):
+            if proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=3)
+                except asyncio.TimeoutError:
+                    proc.kill()
 
-    except FileNotFoundError:
-        logger.error("ffmpeg not found — install it with: nix-env -iA nixpkgs.ffmpeg")
+        # Log any ffmpeg errors for debugging
+        if ffmpeg_proc.stderr:
+            err = await ffmpeg_proc.stderr.read()
+            if err:
+                last = err.decode(errors="replace").strip().splitlines()
+                for line in last[-5:]:
+                    logger.debug("ffmpeg: %s", line)
+
+    except FileNotFoundError as exc:
+        logger.error("Required tool not found: %s", exc)
     except Exception as exc:
         logger.error("Streamer error: %s", exc)
     finally:
-        _current_process = None
+        _ydl_process = None
+        _ffmpeg_process = None
 
 
 async def skip() -> None:
-    """Signal the current stream to stop."""
+    """Signal the current stream to stop immediately."""
     _skip_event.set()
-    if _current_process and _current_process.returncode is None:
-        _current_process.terminate()
+    for proc in (_ffmpeg_process, _ydl_process):
+        if proc and proc.returncode is None:
+            proc.terminate()
 
 
 def is_streaming() -> bool:
-    return _current_process is not None and _current_process.returncode is None
+    return _ffmpeg_process is not None and _ffmpeg_process.returncode is None
