@@ -20,6 +20,10 @@ author = "agent"
 task = "workflow.run"
 args = "Highrise Music Bot"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Icecast Radio"
+
 [[workflows.workflow]]
 name = "Highrise Music Bot"
 author = "agent"
@@ -27,6 +31,17 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "cd bot && python3 main.py"
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow]]
+name = "Icecast Radio"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "mkdir -p /tmp/icecast-logs && icecast -c bot/icecast.xml"
 
 [workflows.workflow.metadata]
 outputType = "console"
@@ -43,9 +58,9 @@ timeoutMs = 20000
 
 [userenv.shared]
 HIGHRISE_BOT_TOKEN = "2237a3327aca5bfe2bf55204bf877705ce2930ec3f04312d0cc1a2e2758b7627"
-HIGHRISE_ROOM_ID = "6894bd39e3e4a405517cb530"
-RADIO_SOURCE_URL = ""
-RADIO_STREAM_URL = "http://proxima.shoutca.st:8946/stream"
+HIGHRISE_ROOM_ID = "6a3bcbc516d6ea320bb39984"
+RADIO_SOURCE_URL = "icecast://source:highrise2024@localhost:8765/stream"
+RADIO_STREAM_URL = ""
 
 [nix]
 channel = "stable-25_05"

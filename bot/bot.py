@@ -50,11 +50,15 @@ class MusicBot(BaseBot):
 
     async def on_start(self, session_metadata) -> None:  # type: ignore
         logger.info("Bot connected to room %s", config.ROOM_ID)
+        # Build the public listener URL dynamically from REPLIT_DEV_DOMAIN
+        domain = os.environ.get("REPLIT_DEV_DOMAIN", "")
+        stream_url = f"https://{domain}/api/radio" if domain else "(رابط الراديو غير متاح)"
         await self.highrise.chat(
-            "🎵 بوت الموسيقى جاهز!\n"
-            "• /اسم الأغنية — أضف أغنية\n"
-            "• تخطى — تخطَّ الحالية\n"
-            "• قائمة — عرض القائمة"
+            f"🎵 بوت الموسيقى جاهز!\n"
+            f"📡 رابط الراديو: {stream_url}\n"
+            f"• /اسم الأغنية — أضف أغنية\n"
+            f"• تخطى — تخطَّ الحالية\n"
+            f"• قائمة — عرض القائمة"
         )
 
     async def on_chat(self, user: User, message: str) -> None:
