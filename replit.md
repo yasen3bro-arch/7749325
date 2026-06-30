@@ -1,45 +1,69 @@
-# [Project name]
+# Highrise Music Bot
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+بوت موسيقى لـ Highrise يبحث عن الأغاني في YouTube ويشغّلها في الغرفة عبر محطة راديو مع نظام قائمة انتظار كامل.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- `cd bot && python3 main.py` — تشغيل البوت (أو من workflow "Highrise Music Bot")
+- `pnpm --filter @workspace/api-server run dev` — تشغيل API server
+
+## أوامر البوت داخل الغرفة
+
+| الأمر | الوظيفة |
+|-------|---------|
+| `/اسم الأغنية` | ابحث وأضف الأغنية لقائمة الانتظار |
+| `تخطى` | تخطَّ الأغنية الحالية |
+| `قائمة` | اعرض قائمة الانتظار |
+| `/radio <رابط>` | اضبط رابط الراديو (مالك البوت) |
 
 ## Stack
 
-- pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- Python 3.11 + highrise-bot-sdk 25.1.0
+- yt-dlp — بحث وتحميل صوت YouTube
+- ffmpeg — بث الصوت إلى محطة الراديو
+- asyncio — قائمة انتظار غير متزامنة
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+```
+bot/
+├── main.py          ← نقطة البداية
+├── bot.py           ← منطق البوت والأوامر
+├── config.py        ← إعدادات من متغيرات البيئة
+├── queue_manager.py ← قائمة الانتظار
+├── youtube.py       ← البحث في YouTube عبر yt-dlp
+├── streamer.py      ← البث إلى الراديو عبر ffmpeg
+└── requirements.txt
+```
+
+## Environment Variables
+
+| المتغير | الوظيفة |
+|---------|---------|
+| `HIGHRISE_BOT_TOKEN` | رمز البوت من Highrise |
+| `HIGHRISE_ROOM_ID` | معرّف الغرفة |
+| `RADIO_SOURCE_URL` | رابط البث للراديو (icecast://source:pass@host:port/mount) |
+| `RADIO_STREAM_URL` | رابط الاستماع للراديو (http://host:port/stream) |
+
+## إعداد الراديو
+
+بعد الحصول على رابط المحطة، اضبطها بإحدى طريقتين:
+
+1. **متغير البيئة (دائم):** أضف `RADIO_SOURCE_URL` في Secrets
+2. **أمر داخل الغرفة (مؤقت):** `/radio icecast://source:pass@host:port/mount`
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
-
-## Product
-
-_Describe the high-level user-facing capabilities of this app once they exist._
+- البوت يعمل بـ asyncio ويستخدم task منفصل لتشغيل الأغاني تسلسلياً
+- yt-dlp يعمل في thread pool حتى لا يوقف event loop
+- ffmpeg يبث الصوت مباشرة من URL بدون تحميل كامل للملف
 
 ## User preferences
 
-_Populate as you build — explicit user instructions worth remembering across sessions._
+_Populate as you build._
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
-
-## Pointers
-
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- يجب ضبط RADIO_SOURCE_URL قبل تشغيل الأغاني
+- pendulum يحتاج Python 3.11 (لا يعمل مع 3.13)
+- ffmpeg مثبّت مسبقاً في بيئة Replit
