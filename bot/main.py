@@ -3,7 +3,7 @@
 import asyncio
 import logging
 
-from highrise.__main__ import main  # type: ignore
+from highrise.__main__ import main, BotDefinition  # type: ignore
 
 import config
 from bot import MusicBot
@@ -22,7 +22,7 @@ def run() -> None:
         raise RuntimeError("HIGHRISE_ROOM_ID is not set.")
 
     logger.info("Starting Highrise Music Bot for room %s", config.ROOM_ID)
-    main(MusicBot, config.ROOM_ID, config.BOT_TOKEN)
+    asyncio.run(main([BotDefinition(MusicBot(), config.ROOM_ID, config.BOT_TOKEN)]))
 
 
 if __name__ == "__main__":
