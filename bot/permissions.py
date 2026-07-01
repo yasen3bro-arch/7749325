@@ -34,12 +34,11 @@ def _load() -> Set[str]:
     return set()
 
 
-def _save(djs: Set[str]) -> None:
-    """Persist DJ set using atomic write (temp → rename) to avoid corruption."""
+def _save(djs: Set[str]) -> bool:
+    """Persist DJ set using atomic write (temp → rename). Returns True on success."""
     try:
         os.makedirs(_DATA_DIR, exist_ok=True)
         payload = json.dumps({"djs": sorted(djs)}, ensure_ascii=False, indent=2)
-        # Write to a temp file in the same directory, then rename atomically
         fd, tmp_path = tempfile.mkstemp(dir=_DATA_DIR, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -48,7 +47,6 @@ def _save(djs: Set[str]) -> None:
                 os.fsync(f.fileno())
             os.replace(tmp_path, _DATA_FILE)   # atomic on POSIX
         except Exception:
-            # Clean up temp file on failure
             try:
                 os.unlink(tmp_path)
             except OSError:
@@ -56,6 +54,8 @@ def _save(djs: Set[str]) -> None:
             raise
     except Exception as exc:
         logger.error("Could not save DJ list: %s", exc)
+        return False
+    return True
 
 
 # ── In-memory set, loaded once at import ──────────────────────────────
@@ -72,22 +72,26 @@ def is_allowed(username: str) -> bool:
 
 
 def add_dj(username: str) -> bool:
-    """Add a DJ. Returns False if already in list or is owner."""
+    """Add a DJ. Returns False if already in list, is owner, or save fails."""
     key = username.lower()
     if is_owner(username) or key in _djs:
         return False
     _djs.add(key)
-    _save(_djs)
+    if not _save(_djs):
+        _djs.discard(key)   # rollback in-memory on disk failure
+        return False
     return True
 
 
 def remove_dj(username: str) -> bool:
-    """Remove a DJ. Returns False if not found."""
+    """Remove a DJ. Returns False if not found or save fails."""
     key = username.lower()
     if key not in _djs:
         return False
     _djs.discard(key)
-    _save(_djs)
+    if not _save(_djs):
+        _djs.add(key)       # rollback in-memory on disk failure
+        return False
     return True
 
 
