@@ -31,11 +31,30 @@
     </header>
   </http-headers>
 
+  <!--
+    /silence  — always-on silent stream (never stops, never disconnects listeners)
+    /stream   — music; when no source, Icecast transparently moves listeners to /silence
+                When music starts again, fallback-override=1 pulls them back automatically.
+  -->
+
+  <mount type="normal">
+    <mount-name>/silence</mount-name>
+    <max-listeners>200</max-listeners>
+    <stream-name>Highrise Radio - Standby</stream-name>
+    <stream-description>Silence fallback</stream-description>
+    <!-- Hidden from public listings -->
+    <hidden>1</hidden>
+  </mount>
+
   <mount type="normal">
     <mount-name>/stream</mount-name>
-    <max-listeners>100</max-listeners>
+    <max-listeners>200</max-listeners>
     <stream-name>Highrise Music Bot</stream-name>
     <stream-description>Arabic Music Bot for Highrise</stream-description>
+    <!-- When music stops, move listeners to /silence without disconnecting them -->
+    <fallback-mount>/silence</fallback-mount>
+    <!-- When music resumes, pull listeners back from /silence automatically -->
+    <fallback-override>1</fallback-override>
   </mount>
 
   <fileserve>1</fileserve>

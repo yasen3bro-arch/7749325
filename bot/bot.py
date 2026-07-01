@@ -40,7 +40,7 @@ class MusicBot(BaseBot):
 
     async def on_start(self, session_metadata) -> None:  # type: ignore
         logger.info("Bot connected to room %s", config.ROOM_ID)
-        # Keep the Icecast mount alive with silent audio
+        # Start permanent silence on /silence mount (Icecast fallback)
         if self._radio_source_url:
             await silence_keeper.start(self._radio_source_url)
         domain = os.environ.get("REPLIT_DEV_DOMAIN", "")
