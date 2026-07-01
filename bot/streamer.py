@@ -17,7 +17,10 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 _ffmpeg_process: Optional[asyncio.subprocess.Process] = None
+_ydl_process: Optional[asyncio.subprocess.Process] = None   # tracked for skip during download
 _skip_event = asyncio.Event()
+
+_DOWNLOAD_TIMEOUT = 120   # seconds — abort if yt-dlp takes longer than this
 
 
 def music_url_from(source_url: str) -> str:
@@ -50,6 +53,8 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
     music_url = music_url_from(source_url)
     logger.debug("Music URL → %s", music_url)
 
+    global _ydl_process
+
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=".audio")
     os.close(tmp_fd)
 
@@ -70,7 +75,38 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, ydl_err = await ydl_proc.communicate()
+        _ydl_process = ydl_proc
+
+        # Wait for download with a timeout; also abort immediately on skip
+        done, pending = await asyncio.wait(
+            [
+                asyncio.ensure_future(ydl_proc.communicate()),
+                asyncio.ensure_future(_skip_event.wait()),
+            ],
+            timeout=_DOWNLOAD_TIMEOUT,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for t in pending:
+            t.cancel()
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        # If skip fired or timed out, kill yt-dlp and bail
+        if _skip_event.is_set() or not done or ydl_proc.returncode is None:
+            if ydl_proc.returncode is None:
+                try:
+                    ydl_proc.kill()
+                    await ydl_proc.wait()
+                except Exception:
+                    pass
+            _ydl_process = None
+            return
+
+        _ydl_process = None
+        ydl_result = list(done)[0].result()
+        _, ydl_err = ydl_result if isinstance(ydl_result, tuple) else (None, None)
 
         if ydl_proc.returncode != 0:
             err_msg = ydl_err.decode(errors="replace").strip() if ydl_err else "unknown"
@@ -149,8 +185,15 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
 
 
 async def skip() -> None:
-    """Signal the current stream to stop immediately."""
+    """Signal the current stream to stop immediately (works during download AND playback)."""
     _skip_event.set()
+    # Kill yt-dlp if currently downloading
+    if _ydl_process is not None and _ydl_process.returncode is None:
+        try:
+            _ydl_process.kill()
+        except Exception:
+            pass
+    # Kill ffmpeg if currently streaming
     if _ffmpeg_process is not None and _ffmpeg_process.returncode is None:
         try:
             _ffmpeg_process.terminate()

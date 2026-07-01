@@ -1,0 +1,1 @@
+- [SoundCloud backend](soundcloud-backend.md) — YouTube blocks yt-dlp on Replit IPs; SoundCloud works reliably with scsearch1: prefix.
