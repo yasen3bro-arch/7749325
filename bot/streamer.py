@@ -1,18 +1,18 @@
 """
-Audio streamer — yt-dlp downloads to a temp file, then ffmpeg streams
-it to Icecast at real-time speed (-re flag).
+Audio streamer — downloads via yt-dlp then streams to Icecast /stream mount
+at real-time speed (-re).
 
-Two-step approach avoids the pipe-speed problem where ffmpeg would blast
-the entire file to Icecast in seconds instead of at playback speed.
+/silence runs permanently as fallback (silence_keeper.py).
+/stream carries music. Icecast handles seamless listener switching between
+the two mounts — no reconnect needed on the listener side.
 """
 
 import asyncio
 import logging
 import os
 import tempfile
+from urllib.parse import urlparse, urlunparse
 from typing import Optional
-
-import silence_keeper
 
 logger = logging.getLogger(__name__)
 
@@ -20,17 +20,36 @@ _ffmpeg_process: Optional[asyncio.subprocess.Process] = None
 _skip_event = asyncio.Event()
 
 
+def music_url_from(source_url: str) -> str:
+    """
+    Always return the /stream mount URL regardless of what path source_url has.
+    Works for any icecast:// or shout:// URL.
+    """
+    try:
+        parsed = urlparse(source_url)
+        return urlunparse(parsed._replace(path="/stream"))
+    except Exception:
+        if "://" in source_url:
+            base = source_url.rsplit("/", 1)[0]
+            return base + "/stream"
+        return source_url
+
+
 async def stream_song(webpage_url: str, source_url: str) -> None:
     """
     1. Download audio from *webpage_url* via yt-dlp into a temp file.
-    2. Stream that file to *source_url* (Icecast) at real-time speed.
+    2. Stream that file to the /stream Icecast mount at real-time speed.
     Blocks until the song ends or skip() is called.
+    Icecast automatically moves listeners between /stream and /silence —
+    they never need to reconnect.
     """
     global _ffmpeg_process
 
     _skip_event.clear()
 
-    # ── Step 1: download audio to temp file ───────────────────────────
+    music_url = music_url_from(source_url)
+    logger.debug("Music URL → %s", music_url)
+
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=".audio")
     os.close(tmp_fd)
 
@@ -58,27 +77,23 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
             logger.error("yt-dlp failed (code %s): %s", ydl_proc.returncode, err_msg[-300:])
             return
 
-        if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
-            logger.error("yt-dlp produced an empty file for: %s", webpage_url)
+        size = os.path.getsize(tmp_path) if os.path.exists(tmp_path) else 0
+        if size == 0:
+            logger.error("yt-dlp produced empty file for: %s", webpage_url)
             return
 
-        logger.debug("Download done (%d bytes), streaming…", os.path.getsize(tmp_path))
-
-        # ── Step 2: stream at real-time speed to Icecast ──────────────
-        # Stop silence keeper so our ffmpeg can claim the mount
-        silence_keeper.pause()
-        await asyncio.sleep(1.2)   # wait for silence ffmpeg to release the mount
+        logger.debug("Download complete (%d bytes) — streaming to %s", size, music_url)
 
         ffmpeg_cmd = [
             "ffmpeg",
-            "-re",              # read at native (real-time) frame rate ← key fix
+            "-re",                  # real-time rate — essential for live streaming
             "-i", tmp_path,
             "-vn",
             "-acodec", "libmp3lame",
             "-ab", "128k",
             "-ar", "44100",
             "-f", "mp3",
-            source_url,
+            music_url,
             "-y",
         ]
 
@@ -89,7 +104,6 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
         )
         _ffmpeg_process = proc
 
-        # Wait for song to finish OR skip signal
         done, pending = await asyncio.wait(
             [
                 asyncio.ensure_future(proc.wait()),
@@ -105,7 +119,6 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
             except asyncio.CancelledError:
                 pass
 
-        # Terminate ffmpeg if still running (skip case)
         if proc.returncode is None:
             proc.terminate()
             try:
@@ -114,7 +127,6 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
                 proc.kill()
                 await proc.wait()
 
-        # Log ffmpeg stderr for debugging
         if proc.stderr:
             try:
                 err = await asyncio.wait_for(proc.stderr.read(), timeout=1)
@@ -129,15 +141,11 @@ async def stream_song(webpage_url: str, source_url: str) -> None:
 
     finally:
         _ffmpeg_process = None
-
-        # Clean up temp file
         try:
             os.unlink(tmp_path)
         except OSError:
             pass
-
-        # Restore silence so the mount stays alive
-        await silence_keeper.resume(source_url)
+        # Icecast handles fallback to /silence automatically — nothing to do here
 
 
 async def skip() -> None:
