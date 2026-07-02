@@ -195,8 +195,8 @@ class MusicBot(BaseBot):
             logger.info("Now playing: %s", song.title)
 
             try:
-                # webpage_url is the YouTube page URL — streamer handles extraction
-                await streamer.stream_song(song.webpage_url, self._radio_source_url)
+                # song.url is the direct CDN audio URL — streamer pipes it to Icecast
+                await streamer.stream_song(song.url, self._radio_source_url)
             except Exception as exc:
                 logger.error("Error streaming %s: %s", song.title, exc)
                 await self.highrise.chat(config.MSG_ERROR.format(error=str(exc)))
